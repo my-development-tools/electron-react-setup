@@ -1,5 +1,5 @@
 {
-    "appId": "com.lh_unc_pardina_lucas.scmatu_software",  
+    "appId": "com.your_name_or_org.app_name",  
     "files": [
         "dist-electron",
         "dist-react"
