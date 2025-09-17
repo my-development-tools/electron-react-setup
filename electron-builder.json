@@ -25,7 +25,7 @@
         "oneClick": false,
         "allowToChangeInstallationDirectory": true,
         "createDesktopShortcut": true,
-        "shortcutName": "SCMATU-Software",
+        "shortcutName": "app-installer-name",
         "allowElevation": true,
         "runAfterFinish": true
     }
