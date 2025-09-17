@@ -239,18 +239,39 @@ Add && electron-builder to your build commands in package.json
 ##  🔟 Add preload for security
 The preload script runs before your React code and safely exposes selected APIs to the renderer process.
 
-Create src/electron/preload.ts:
+### 1-Preload Script Setup
+
+We use a **TypeScript preload script** (`preload.cts`) that is transpiled to CommonJS (`preload.cjs`) during build.  
+This file is loaded before the renderer starts and safely exposes APIs to `window`.
+
+**File:** `src/electron/preload.cts`
+
 
 ```ts
-import { contextBridge, ipcRenderer } from 'electron'
+const { contextBridge, ipcRenderer } = require("electron");
 
-contextBridge.exposeInMainWorld('electronAPI', {
-  send: (channel: string, ...args: any[]) => ipcRenderer.send(channel, ...args),
-  on: (channel: string, listener: (...args: any[]) => void) => {
-    ipcRenderer.on(channel, (_, ...args) => listener(...args))
+contextBridge.exposeInMainWorld("ipcRenderer", {
+  on(channel: string, listener: (...args: any[]) => void) {
+    ipcRenderer.on(channel, (event, ...args) => listener(event, ...args));
   },
-  invoke: (channel: string, ...args: any[]) => ipcRenderer.invoke(channel, ...args)
-})
+  off(channel: string, listener: (...args: any[]) => void) {
+    ipcRenderer.off(channel, listener);
+  },
+  send(channel: string, ...args: any[]) {
+    ipcRenderer.send(channel, ...args);
+  },
+  invoke(channel: string, ...args: any[]) {
+    return ipcRenderer.invoke(channel, ...args);
+  },
+  focusWindow() {
+    ipcRenderer.send("focus-window");
+  },
+});
+
+// Example additional API exposed to the renderer
+contextBridge.exposeInMainWorld("electronAPI", {
+  getBackendPort: () => ipcRenderer.invoke("get-backend-port"),
+});
 ```
 
 Why:
@@ -258,26 +279,146 @@ Why:
 - Prevents direct Node.js access from React
 - Allows secure IPC communication with main process
 
-Now in React, you can use:
+### 2 - Path Resolver for Preload
+
+To ensure the preload script works both in development and production builds,
+we resolve its path dynamically based on isDev().
+
+**File:** `src/electron/pathResolver.ts`
 
 ```ts
-window.electronAPI.send('my-channel', 'some-data')
+import path from "path";
+import { app } from "electron";
+import { isDev } from "./util.js";
+
+export function getPreloadPath() {
+  return path.join(
+    app.getAppPath(),
+    isDev() ? "." : "..", // Adjust path depending on environment
+    "dist-electron/preload.cjs"
+  );
+}
 ```
 
-In your main.ts you can add this code in order to access exposed functions from preload.
+In main.ts, use it like this in order to access exposed functions from preload.:
 
 ```ts
-const preloadPath = path.resolve(__dirname, 'preload.js');
+import { getPreloadPath } from "./pathResolver.js";
 
-    const mainWindow = new BrowserWindow({
-        width: 800,
-        height: 600,
-        webPreferences: {
-        contextIsolation: true,
-        preload: preloadPath, // Use the correct path to preload.js
-        },
-    });
+const mainWindow = new BrowserWindow({
+  width: 800,
+  height: 600,
+  webPreferences: {
+    contextIsolation: true,
+    preload: getPreloadPath(),
+  },
+});
 ```
+### 3 - Global Type Declarations
+
+To make TypeScript aware of the window.ipcRenderer and window.electronAPI objects exposed by the preload script,
+we add a global type declaration file.
+
+**File:** `src/types/global.d.ts`
+
+```ts
+export {};
+
+declare global {
+  interface Window {
+    ipcRenderer: {
+      on: (channel: string, listener: (...args: any[]) => void) => void;
+      off: (channel: string, listener: (...args: any[]) => void) => void;
+      send: (channel: string, ...args: any[]) => void;
+      invoke: (channel: string, ...args: any[]) => Promise<any>;
+      focusWindow: () => void;
+    };
+    electronAPI: {
+      getBackendPort: () => Promise<number>;
+    };
+  }
+}
+```
+This prevents TypeScript errors when using:
+
+```ts
+const port = await window.electronAPI.getBackendPort();
+```
+
+### 4 - Transpilation Configuration
+We ensure that preload.cts is transpiled to CommonJS and output into dist-electron:
+
+**File:** `src/electron/tsconfig.json`
+
+```jsonc
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ESNext",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "../../dist-electron",
+    "skipLibCheck": true
+  },
+  "include": [
+    "main.ts",
+    "util.ts",
+    "preload.cts"
+  ]
+}
+```
+
+And we have a dedicated transpile command in package.json:
+
+```jsonc
+"scripts": {
+  "transpile:preload": "tsc --project src/electron/tsconfig.preload.json"
+}
+```
+
+Where tsconfig.preload.json is:
+
+```jsonc
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "../../dist-electron"
+  },
+  "include": ["preload.cts"]
+}
+```
+
+### 5 -Renderer Usage Example
+
+Inside a React component (e.g., App.tsx), you can now safely use the exposed APIs:
+
+```tsx
+import { useEffect, useState } from "react";
+
+function App() {
+  const [port, setPort] = useState<number | null>(null);
+
+  useEffect(() => {
+    window.electronAPI.getBackendPort().then(setPort);
+  }, []);
+
+  return (
+    <div>
+      <h1>Backend running on port: {port ?? "loading..."}</h1>
+    </div>
+  );
+}
+
+export default App;
+```
+
+### 6 - Why This Matters
+- Security: Keeps Node.js APIs out of the renderer process.
+- Type Safety: No more any errors — TypeScript knows what’s on window.
+- Portability: Works in both development (npm run dev) and production builds.
+- Maintainability: Centralizes IPC definitions in preload, making future changes easier
 
 ---
 
